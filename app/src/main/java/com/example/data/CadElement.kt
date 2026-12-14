@@ -22,8 +22,14 @@ data class CadElement(
     val color: String = "", // Hex string, e.g. "#FF0000". If empty, uses layer color.
     val thickness: Float = 2f,
     val isLocked: Boolean = false,
-    val symbolType: String = "", // "LAMP", "LED_LAMP", "REFLECTOR", "EMERGENCY_LAMP", "CEILING_FAN", "WALL_FAN", "EXTRACTOR", etc.
-    val switchPositions: String = "EMPTY,EMPTY,EMPTY", // 3 switch box positions config e.g., "SIMPLE,THREE_WAY,EMPTY"
+    val symbolType: String = "", // "LAMP", "LED_LAMP", "WALL_LAMP", "FLUORESCENT", "SWITCH_SIMPLE", "SWITCH_DOUBLE", "SWITCH_3WAY", etc.
+    val switchPositions: String = "EMPTY,EMPTY,EMPTY", // Legacy field preserved for backward compatibility
     val pointsJson: String = "", // For manual conduit lines (including curves), complex walls, or coordinates list
-    val conduitCables: String = "" // "type|color|use;type|color|use;..."
+    val conduitCables: String = "", // "type|size|color|use|material;..."
+    val controlLetters: String = "", // Lowercase control letters e.g. "a", "a,b"
+    val powerWatts: Float = 0f, // Power rating in Watts/VA for load schedule integration
+    val mountingHeight: String = "", // Mounting height e.g. "0.30", "1.20"
+    val circuitNumber: String = "", // Assigned circuit number e.g. "1", "C-1"
+    val conduitMount: String = "CEILING", // "CEILING" (solid line) or "FLOOR" (dashed line)
+    val isHomeRun: Boolean = false // True when conduit terminates with arrowhead returning to panel
 )

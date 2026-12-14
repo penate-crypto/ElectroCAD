@@ -4,20 +4,53 @@ import kotlinx.coroutines.flow.Flow
 
 class CadRepository(private val database: AppDatabase) {
     private val projectDao = database.projectDao()
+    private val electricalProjectDao = database.electricalProjectDao()
+    private val calculationHistoryDao = database.calculationHistoryDao()
     private val cadElementDao = database.cadElementDao()
     private val customSymbolDao = database.customSymbolDao()
     private val loadCircuitDao = database.loadCircuitDao()
     private val loadScheduleDao = database.loadScheduleDao()
+    private val budgetDao = database.budgetDao()
 
-    // Projects API
+    // Convenience reactive flows
+    @get:JvmName("allProjectsFlow")
+    val allProjects: Flow<List<Project>> get() = projectDao.getAllProjects()
+    @get:JvmName("allElectricalProjectsFlow")
+    val allElectricalProjects: Flow<List<ElectricalProject>> get() = electricalProjectDao.getAllElectricalProjects()
+    val allCalculations: Flow<List<CalculationRecord>> get() = calculationHistoryDao.getAllHistory()
+    val allCadElements: Flow<List<CadElement>> get() = cadElementDao.getAllElements()
+    @get:JvmName("allLoadSchedulesFlow")
+    val allLoadSchedules: Flow<List<LoadSchedule>> get() = loadScheduleDao.getAllSchedules()
+    val allLoadCircuits: Flow<List<LoadCircuit>> get() = loadCircuitDao.getAllCircuits()
+    @get:JvmName("allBudgetsFlow")
+    val allBudgets: Flow<List<Budget>> get() = budgetDao.getAllBudgets()
+    val allProjectMaterials: Flow<List<ProjectMaterial>> get() = budgetDao.getAllProjectMaterials()
+    val allProjectLabor: Flow<List<ProjectLabor>> get() = budgetDao.getAllProjectLabor()
+
+    // CAD Plans API (stored in `projects` table)
     fun getAllProjects(): Flow<List<Project>> = projectDao.getAllProjects()
     fun getProjectById(id: Long): Flow<Project?> = projectDao.getProjectById(id)
     suspend fun insertProject(project: Project): Long = projectDao.insertProject(project)
-    suspend fun updateProject(project: Project) = projectDao.updateProject(project)
+    suspend fun updateProject(project: Project) = projectDao.updateProject(project.copy(updatedAt = System.currentTimeMillis()))
     suspend fun deleteProject(project: Project) = projectDao.deleteProject(project)
 
+    // Integrated Electrical Projects API
+    fun getAllElectricalProjects(): Flow<List<ElectricalProject>> = electricalProjectDao.getAllElectricalProjects()
+    fun getElectricalProjectById(id: Long): Flow<ElectricalProject?> = electricalProjectDao.getElectricalProjectById(id)
+    suspend fun insertElectricalProject(project: ElectricalProject): Long = electricalProjectDao.insertElectricalProject(project)
+    suspend fun updateElectricalProject(project: ElectricalProject) =
+        electricalProjectDao.updateElectricalProject(project.copy(updatedAt = System.currentTimeMillis()))
+    suspend fun deleteElectricalProject(project: ElectricalProject) = electricalProjectDao.deleteElectricalProject(project)
+
+    // Calculation History API
+    fun getCalculationHistory(): Flow<List<CalculationRecord>> = calculationHistoryDao.getAllHistory()
+    suspend fun insertCalculationRecord(record: CalculationRecord): Long = calculationHistoryDao.insertRecord(record)
+    suspend fun deleteCalculationRecord(record: CalculationRecord) = calculationHistoryDao.deleteRecord(record)
+    suspend fun clearCalculationHistory() = calculationHistoryDao.clearHistory()
+
     // Elements API
-    fun getElementsForProject(projectId: Long): Flow<List<CadElement>> = 
+    fun getAllElements(): Flow<List<CadElement>> = cadElementDao.getAllElements()
+    fun getElementsForProject(projectId: Long): Flow<List<CadElement>> =
         cadElementDao.getElementsForProject(projectId)
     suspend fun insertElement(element: CadElement): Long = cadElementDao.insertElement(element)
     suspend fun insertElements(elements: List<CadElement>) = cadElementDao.insertElements(elements)
@@ -31,25 +64,49 @@ class CadRepository(private val database: AppDatabase) {
     suspend fun insertCustomSymbol(symbol: CustomSymbol): Long = customSymbolDao.insertCustomSymbol(symbol)
     suspend fun deleteCustomSymbol(symbol: CustomSymbol) = customSymbolDao.deleteCustomSymbol(symbol)
 
-    // Load Circuit API
-    fun getCircuitsForProject(projectId: Long): Flow<List<LoadCircuit>> = 
+    // Load Schedules API (standalone or linked to ElectricalProject)
+    fun getAllLoadSchedules(): Flow<List<LoadSchedule>> = loadScheduleDao.getAllSchedules()
+    fun getScheduleById(scheduleId: Long): Flow<LoadSchedule?> = loadScheduleDao.getScheduleById(scheduleId)
+    fun getScheduleForProject(projectId: Long): Flow<LoadSchedule?> = loadScheduleDao.getScheduleForProject(projectId)
+    suspend fun insertSchedule(schedule: LoadSchedule): Long = loadScheduleDao.insertSchedule(schedule)
+    suspend fun updateSchedule(schedule: LoadSchedule) =
+        loadScheduleDao.updateSchedule(schedule.copy(updatedAt = System.currentTimeMillis()))
+    suspend fun deleteSchedule(schedule: LoadSchedule) {
+        loadCircuitDao.deleteCircuitsByScheduleId(schedule.id)
+        loadScheduleDao.deleteSchedule(schedule)
+    }
+    suspend fun deleteScheduleById(scheduleId: Long) {
+        loadCircuitDao.deleteCircuitsByScheduleId(scheduleId)
+        loadScheduleDao.deleteScheduleById(scheduleId)
+    }
+
+    // Load Circuits API
+    fun getAllCircuits(): Flow<List<LoadCircuit>> = loadCircuitDao.getAllCircuits()
+    fun getCircuitsForSchedule(scheduleId: Long): Flow<List<LoadCircuit>> =
+        loadCircuitDao.getCircuitsForSchedule(scheduleId)
+    fun getCircuitsForProject(projectId: Long): Flow<List<LoadCircuit>> =
         loadCircuitDao.getCircuitsForProject(projectId)
     suspend fun insertCircuit(circuit: LoadCircuit): Long = loadCircuitDao.insertCircuit(circuit)
     suspend fun insertCircuits(circuits: List<LoadCircuit>) = loadCircuitDao.insertCircuits(circuits)
     suspend fun updateCircuit(circuit: LoadCircuit) = loadCircuitDao.updateCircuit(circuit)
     suspend fun deleteCircuit(circuit: LoadCircuit) = loadCircuitDao.deleteCircuit(circuit)
+    suspend fun deleteCircuitsByScheduleId(scheduleId: Long) = loadCircuitDao.deleteCircuitsByScheduleId(scheduleId)
     suspend fun deleteCircuitsByProjectId(projectId: Long) = loadCircuitDao.deleteCircuitsByProjectId(projectId)
 
-    // Load Schedule API
-    fun getScheduleForProject(projectId: Long): Flow<LoadSchedule?> = 
-        loadScheduleDao.getScheduleForProject(projectId)
-    suspend fun insertSchedule(schedule: LoadSchedule): Long = loadScheduleDao.insertSchedule(schedule)
-    suspend fun updateSchedule(schedule: LoadSchedule) = loadScheduleDao.updateSchedule(schedule)
-    suspend fun deleteScheduleByProjectId(projectId: Long) = loadScheduleDao.deleteScheduleByProjectId(projectId)
+    // Budgets API (standalone or linked to ElectricalProject)
+    fun getAllBudgets(): Flow<List<Budget>> = budgetDao.getAllBudgets()
+    fun getBudgetById(budgetId: Long): Flow<Budget?> = budgetDao.getBudgetById(budgetId)
+    fun getBudgetByProjectId(projectId: Long): Flow<Budget?> = budgetDao.getBudgetByProjectId(projectId)
+    suspend fun insertBudget(budget: Budget): Long = budgetDao.insertBudget(budget)
+    suspend fun updateBudget(budget: Budget) =
+        budgetDao.updateBudget(budget.copy(updatedAt = System.currentTimeMillis()))
+    suspend fun deleteBudget(budget: Budget) {
+        budgetDao.deleteMaterialsByBudgetId(budget.id)
+        budgetDao.deleteLaborByBudgetId(budget.id)
+        budgetDao.deleteBudget(budget)
+    }
 
-    // Budget & Materials API
-    private val budgetDao = database.budgetDao()
-
+    // Catalog & Labor Rates API
     fun getMaterialCatalog(): Flow<List<MaterialCatalogItem>> = budgetDao.getMaterialCatalog()
     suspend fun insertCatalogItem(item: MaterialCatalogItem) = budgetDao.insertCatalogItem(item)
     suspend fun updateCatalogItem(item: MaterialCatalogItem) = budgetDao.updateCatalogItem(item)
@@ -60,23 +117,22 @@ class CadRepository(private val database: AppDatabase) {
     suspend fun updateLaborRate(item: LaborRateItem) = budgetDao.updateLaborRate(item)
     suspend fun deleteLaborRate(item: LaborRateItem) = budgetDao.deleteLaborRate(item)
 
-    fun getMaterialsForProject(projectId: Long): Flow<List<ProjectMaterial>> = budgetDao.getMaterialsForProject(projectId)
+    // Materials & Labor by BudgetId
+    fun getMaterialsForBudget(budgetId: Long): Flow<List<ProjectMaterial>> = budgetDao.getMaterialsForBudget(budgetId)
     suspend fun insertProjectMaterials(materials: List<ProjectMaterial>) = budgetDao.insertProjectMaterials(materials)
     suspend fun insertProjectMaterial(material: ProjectMaterial) = budgetDao.insertProjectMaterial(material)
     suspend fun updateProjectMaterial(material: ProjectMaterial) = budgetDao.updateProjectMaterial(material)
     suspend fun deleteProjectMaterial(material: ProjectMaterial) = budgetDao.deleteProjectMaterial(material)
-    suspend fun deleteMaterialsByProjectId(projectId: Long) = budgetDao.deleteMaterialsByProjectId(projectId)
+    suspend fun deleteMaterialsByBudgetId(budgetId: Long) = budgetDao.deleteMaterialsByBudgetId(budgetId)
+    suspend fun deleteAutoMaterialsByBudgetId(budgetId: Long) = budgetDao.deleteAutoMaterialsByBudgetId(budgetId)
 
-    fun getLaborForProject(projectId: Long): Flow<List<ProjectLabor>> = budgetDao.getLaborForProject(projectId)
+    fun getLaborForBudget(budgetId: Long): Flow<List<ProjectLabor>> = budgetDao.getLaborForBudget(budgetId)
     suspend fun insertProjectLabors(labors: List<ProjectLabor>) = budgetDao.insertProjectLabors(labors)
     suspend fun insertProjectLabor(labor: ProjectLabor) = budgetDao.insertProjectLabor(labor)
     suspend fun updateProjectLabor(labor: ProjectLabor) = budgetDao.updateProjectLabor(labor)
     suspend fun deleteProjectLabor(labor: ProjectLabor) = budgetDao.deleteProjectLabor(labor)
-    suspend fun deleteLaborByProjectId(projectId: Long) = budgetDao.deleteLaborByProjectId(projectId)
-
-    fun getBudgetConfig(projectId: Long): Flow<ProjectBudgetConfig?> = budgetDao.getBudgetConfig(projectId)
-    suspend fun insertBudgetConfig(config: ProjectBudgetConfig) = budgetDao.insertBudgetConfig(config)
-    suspend fun updateBudgetConfig(config: ProjectBudgetConfig) = budgetDao.updateBudgetConfig(config)
+    suspend fun deleteLaborByBudgetId(budgetId: Long) = budgetDao.deleteLaborByBudgetId(budgetId)
+    suspend fun deleteAutoLaborByBudgetId(budgetId: Long) = budgetDao.deleteAutoLaborByBudgetId(budgetId)
 
     suspend fun checkAndSeedCatalog() {
         if (budgetDao.getCatalogCount() < 40) {
@@ -105,7 +161,7 @@ class CadRepository(private val database: AppDatabase) {
                 MaterialCatalogItem(code = "CUR-PVC-12", name = "Curva PVC 90° 1/2\"", category = "Canalización", unit = "u", price = 0.40),
                 MaterialCatalogItem(code = "CUR-EMT-12", name = "Curva EMT 90° 1/2\"", category = "Canalización", unit = "u", price = 1.20),
                 MaterialCatalogItem(code = "ABR-MET-12", name = "Abrazadera metálica 1/2\"", category = "Canalización", unit = "u", price = 0.15),
-                
+
                 // Conductores
                 MaterialCatalogItem(code = "W-14-BLK", name = "Alambre Cobre THHN #14 AWG Negro", category = "Conductores", unit = "m", price = 0.40),
                 MaterialCatalogItem(code = "W-14-WHT", name = "Alambre Cobre THHN #14 AWG Blanco", category = "Conductores", unit = "m", price = 0.40),
@@ -282,17 +338,15 @@ class CadRepository(private val database: AppDatabase) {
             )
             budgetDao.insertLaborRates(defaultLabor)
         }
-        // Proactively audit and deduplicate to clean up any legacy duplicates
         auditAndDeduplicateCatalog()
     }
 
     suspend fun auditAndDeduplicateCatalog(): Int {
         var duplicatesRemoved = 0
 
-        // 1. Audit materials
         val allMaterials = budgetDao.getAllCatalogItemsDirect()
         val materialsByCode = allMaterials.groupBy { it.code.trim().uppercase() }
-        materialsByCode.forEach { (code, items) ->
+        materialsByCode.forEach { (_, items) ->
             if (items.size > 1) {
                 val bestItem = items.firstOrNull { it.isCustom } ?: items.first()
                 items.forEach { item ->
@@ -304,10 +358,9 @@ class CadRepository(private val database: AppDatabase) {
             }
         }
 
-        // 2. Audit labor rates
         val allLabor = budgetDao.getAllLaborRatesDirect()
         val laborByCode = allLabor.groupBy { it.code.trim().uppercase() }
-        laborByCode.forEach { (code, items) ->
+        laborByCode.forEach { (_, items) ->
             if (items.size > 1) {
                 val bestItem = items.first()
                 items.forEach { item ->

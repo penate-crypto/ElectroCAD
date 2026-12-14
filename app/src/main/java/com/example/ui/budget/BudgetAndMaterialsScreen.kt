@@ -9,6 +9,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -19,10 +21,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.*
+import com.example.ui.pdf.PdfCustomizationDialog
+import com.example.ui.pdf.PdfStyle
 import java.util.*
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -32,10 +37,11 @@ fun BudgetAndMaterialsScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
-    val projectState by viewModel.project.collectAsStateWithLifecycle()
+    val budgetState by viewModel.currentBudget.collectAsStateWithLifecycle()
+    val linkedProject by viewModel.linkedProject.collectAsStateWithLifecycle()
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
     val materialsState by viewModel.projectMaterials.collectAsStateWithLifecycle()
     val laborState by viewModel.projectLabor.collectAsStateWithLifecycle()
-    val configState by viewModel.budgetConfig.collectAsStateWithLifecycle()
 
     val globalCatalog by viewModel.globalCatalog.collectAsStateWithLifecycle()
     val globalLaborRates by viewModel.globalLaborRates.collectAsStateWithLifecycle()
@@ -43,7 +49,9 @@ fun BudgetAndMaterialsScreen(
     val matSubtotal by viewModel.materialsSubtotal.collectAsStateWithLifecycle()
     val labSubtotal by viewModel.laborSubtotal.collectAsStateWithLifecycle()
 
-    var activeTab by remember { mutableStateOf(0) } // 0 = Resumen, 1 = Materiales, 2 = Mano Obra, 3 = Catálogos
+    var activeTab by remember { mutableStateOf(0) } // 0 = Resumen, 1 = Materiales, 2 = Mano Obra, 3 = Catálogo
+    var showMetadataDialog by remember { mutableStateOf(false) }
+    var showPdfCustomizer by remember { mutableStateOf(false) }
 
     Scaffold(
         topBar = {
@@ -51,31 +59,53 @@ fun BudgetAndMaterialsScreen(
                 title = {
                     Column {
                         Text(
-                            projectState?.name ?: "Presupuesto Eléctrico",
+                            budgetState?.name ?: "Presupuesto Eléctrico",
                             fontWeight = FontWeight.Bold,
-                            fontSize = 18.sp
+                            fontSize = 18.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
+                        val subtitle = buildString {
+                            if (!budgetState?.client.isNullOrBlank()) append("Cliente: ${budgetState?.client}")
+                            if (linkedProject != null) {
+                                if (isNotEmpty()) append(" · ")
+                                append("Proyecto: ${linkedProject?.name}")
+                            }
+                            if (isEmpty()) append("Materiales y Presupuesto Profesional")
+                        }
                         Text(
-                            "Materiales y Presupuesto Profesional",
+                            subtitle,
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.7f)
+                            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.7f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 },
                 navigationIcon = {
                     IconButton(onClick = onBack, modifier = Modifier.testTag("budget_back_button")) {
-                        Icon(Icons.Default.ArrowBack, contentDescription = "Regresar")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Regresar")
                     }
                 },
                 actions = {
-                    IconButton(
-                        onClick = {
-                            viewModel.analyzeAndGenerateBudget()
-                            Toast.makeText(context, "Presupuesto recalculado desde el plano CAD", Toast.LENGTH_SHORT).show()
-                        },
-                        modifier = Modifier.testTag("budget_recalculate_top")
-                    ) {
-                        Icon(Icons.Default.Refresh, contentDescription = "Recalcular desde Plano")
+                    IconButton(onClick = { showMetadataDialog = true }) {
+                        Icon(Icons.Default.EditNote, contentDescription = "Editar datos del presupuesto")
+                    }
+                    if (linkedProject != null) {
+                        IconButton(
+                            onClick = {
+                                viewModel.importFromLinkedProject { mats, labs ->
+                                    Toast.makeText(
+                                        context,
+                                        "Importados $mats materiales y $labs ítems de mano de obra",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            },
+                            modifier = Modifier.testTag("budget_recalculate_top")
+                        ) {
+                            Icon(Icons.Default.Sync, contentDescription = "Importar del proyecto")
+                        }
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -89,7 +119,6 @@ fun BudgetAndMaterialsScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            // Tab Layout
             TabRow(selectedTabIndex = activeTab) {
                 Tab(
                     selected = activeTab == 0,
@@ -101,7 +130,7 @@ fun BudgetAndMaterialsScreen(
                     selected = activeTab == 1,
                     onClick = { activeTab = 1 },
                     text = { Text("Materiales", fontSize = 13.sp) },
-                    icon = { Icon(Icons.Default.List, contentDescription = null, size = 18) }
+                    icon = { Icon(Icons.AutoMirrored.Filled.List, contentDescription = null, size = 18) }
                 )
                 Tab(
                     selected = activeTab == 2,
@@ -124,19 +153,19 @@ fun BudgetAndMaterialsScreen(
                     .weight(1f)
                     .fillMaxWidth()
             ) { targetTab ->
+                val currentBudget = budgetState ?: Budget()
                 when (targetTab) {
                     0 -> SummaryTab(
-                        project = projectState,
-                        config = configState ?: ProjectBudgetConfig(projectId = projectState?.id ?: 0L),
+                        budget = currentBudget,
                         materials = materialsState,
                         labors = laborState,
                         matSub = matSubtotal,
                         labSub = labSubtotal,
-                        onUpdateConfig = { viewModel.updateBudgetConfig(it) },
-                        onRecalculate = { viewModel.analyzeAndGenerateBudget() }
+                        onUpdateBudget = { viewModel.updateBudget(it) },
+                        onOpenPdfExport = { showPdfCustomizer = true }
                     )
                     1 -> MaterialsTab(
-                        projectId = projectState?.id ?: 0L,
+                        budgetId = currentBudget.id,
                         materials = materialsState,
                         globalCatalog = globalCatalog,
                         onAdd = { viewModel.addProjectMaterial(it) },
@@ -144,7 +173,7 @@ fun BudgetAndMaterialsScreen(
                         onDelete = { viewModel.deleteProjectMaterial(it) }
                     )
                     2 -> LaborTab(
-                        projectId = projectState?.id ?: 0L,
+                        budgetId = currentBudget.id,
                         labors = laborState,
                         globalRates = globalLaborRates,
                         onAdd = { viewModel.addProjectLabor(it) },
@@ -166,6 +195,77 @@ fun BudgetAndMaterialsScreen(
             }
         }
     }
+
+    if (showMetadataDialog && budgetState != null) {
+        val b = budgetState!!
+        var name by remember(b) { mutableStateOf(b.name) }
+        var client by remember(b) { mutableStateOf(b.client) }
+        var address by remember(b) { mutableStateOf(b.address) }
+        var currency by remember(b) { mutableStateOf(b.currency) }
+        var validity by remember(b) { mutableStateOf(b.validityDays.toString()) }
+
+        AlertDialog(
+            onDismissRequest = { showMetadataDialog = false },
+            title = { Text("Datos del presupuesto", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Nombre") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = client, onValueChange = { client = it }, label = { Text("Cliente") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = address, onValueChange = { address = it }, label = { Text("Dirección") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(value = currency, onValueChange = { currency = it }, label = { Text("Moneda") }, singleLine = true, modifier = Modifier.weight(1f))
+                        OutlinedTextField(value = validity, onValueChange = { validity = it }, label = { Text("Validez (días)") }, singleLine = true, modifier = Modifier.weight(1f))
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    viewModel.updateBudget(
+                        b.copy(
+                            name = name.ifBlank { b.name },
+                            client = client,
+                            address = address,
+                            currency = currency.ifBlank { "USD" },
+                            validityDays = validity.toIntOrNull()?.coerceAtLeast(1) ?: b.validityDays
+                        )
+                    )
+                    showMetadataDialog = false
+                }) { Text("Guardar") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showMetadataDialog = false }) { Text("Cancelar") }
+            }
+        )
+    }
+
+    if (showPdfCustomizer && budgetState != null) {
+        val b = budgetState!!
+        val initialStyle = remember(b.pdfStyleJson, settings.defaultPdfStyle, settings.creatorProfile) {
+            PdfStyle
+                .fromJson(b.pdfStyleJson, settings.defaultPdfStyle)
+                .withCreatorFallback(settings.creatorProfile)
+        }
+        PdfCustomizationDialog(
+            initialStyle = initialStyle,
+            documentTitle = b.name,
+            documentSubtitle = "Presupuesto (${b.currency}) · Validez ${b.validityDays} días",
+            documentTypeLabel = "PRESUPUESTO ELÉCTRICO",
+            confirmLabel = "Generar y compartir PDF",
+            onDismiss = { showPdfCustomizer = false },
+            onConfirm = { style, saveAsDefault ->
+                viewModel.savePdfStyle(style, saveAsDefault)
+                BudgetExporter.exportBudget(
+                    context = context,
+                    budget = b,
+                    materials = materialsState,
+                    labors = laborState,
+                    format = "PDF",
+                    pdfStyle = style
+                )
+                showPdfCustomizer = false
+            }
+        )
+    }
 }
 
 // Icon helper function to specify size parameter
@@ -184,20 +284,19 @@ private fun Icon(
 
 @Composable
 fun SummaryTab(
-    project: Project?,
-    config: ProjectBudgetConfig,
+    budget: Budget,
     materials: List<ProjectMaterial>,
     labors: List<ProjectLabor>,
     matSub: Double,
     labSub: Double,
-    onUpdateConfig: (ProjectBudgetConfig) -> Unit,
-    onRecalculate: () -> Unit
+    onUpdateBudget: (Budget) -> Unit,
+    onOpenPdfExport: () -> Unit
 ) {
     val context = LocalContext.current
     val totalBruto = matSub + labSub
-    val discountAmount = totalBruto * (config.discountPercent / 100.0)
+    val discountAmount = totalBruto * (budget.discountPercent / 100.0)
     val discountedSubtotal = totalBruto - discountAmount
-    val taxAmount = discountedSubtotal * (config.taxPercent / 100.0)
+    val taxAmount = discountedSubtotal * (budget.taxPercent / 100.0)
     val grandTotal = discountedSubtotal + taxAmount
 
     LazyColumn(
@@ -207,7 +306,6 @@ fun SummaryTab(
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         item {
-            // General Budget Card
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
@@ -215,52 +313,37 @@ fun SummaryTab(
             ) {
                 Column(modifier = Modifier.padding(20.dp)) {
                     Text(
-                        "RESUMEN ECONÓMICO",
+                        "RESUMEN ECONÓMICO (${budget.currency})",
                         fontWeight = FontWeight.Bold,
                         fontSize = 13.sp,
                         color = MaterialTheme.colorScheme.primary
                     )
                     Spacer(modifier = Modifier.height(12.dp))
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text("Subtotal Materiales:", fontSize = 14.sp)
                         Text(String.format(Locale.US, "$%.2f", matSub), fontWeight = FontWeight.Medium)
                     }
                     Spacer(modifier = Modifier.height(8.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text("Subtotal Mano de Obra:", fontSize = 14.sp)
                         Text(String.format(Locale.US, "$%.2f", labSub), fontWeight = FontWeight.Medium)
                     }
 
                     HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = MaterialTheme.colorScheme.primary.copy(alpha = 0.2f))
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text("Subtotal Bruto:", fontSize = 14.sp, fontWeight = FontWeight.Bold)
                         Text(String.format(Locale.US, "$%.2f", totalBruto), fontWeight = FontWeight.Bold)
                     }
                     Spacer(modifier = Modifier.height(8.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(String.format(Locale.US, "Descuento (%.1f%%):", config.discountPercent), fontSize = 14.sp)
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(String.format(Locale.US, "Descuento (%.1f%%):", budget.discountPercent), fontSize = 14.sp)
                         Text(String.format(Locale.US, "-$%.2f", discountAmount), color = MaterialTheme.colorScheme.error)
                     }
                     Spacer(modifier = Modifier.height(8.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(String.format(Locale.US, "Impuesto IVA/Sales (%.1f%%):", config.taxPercent), fontSize = 14.sp)
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(String.format(Locale.US, "Impuesto IVA (%.1f%%):", budget.taxPercent), fontSize = 14.sp)
                         Text(String.format(Locale.US, "$%.2f", taxAmount), fontWeight = FontWeight.Medium)
                     }
 
@@ -271,7 +354,7 @@ fun SummaryTab(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("TOTAL PROYECTO:", fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = MaterialTheme.colorScheme.primary)
+                        Text("TOTAL:", fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = MaterialTheme.colorScheme.primary)
                         Text(String.format(Locale.US, "$%.2f", grandTotal), fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, color = MaterialTheme.colorScheme.primary)
                     }
                 }
@@ -279,7 +362,6 @@ fun SummaryTab(
         }
 
         item {
-            // Configuration Controls
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(12.dp)
@@ -288,99 +370,61 @@ fun SummaryTab(
                     Text("Configuraciones del Presupuesto", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = MaterialTheme.colorScheme.secondary)
                     Spacer(modifier = Modifier.height(12.dp))
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(16.dp)
-                    ) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         OutlinedTextField(
-                            value = if (config.discountPercent == 0.0) "" else config.discountPercent.toString(),
-                            onValueChange = { newVal ->
-                                val parsed = newVal.toDoubleOrNull() ?: 0.0
-                                onUpdateConfig(config.copy(discountPercent = parsed))
-                            },
+                            value = if (budget.discountPercent == 0.0) "" else budget.discountPercent.toString(),
+                            onValueChange = { onUpdateBudget(budget.copy(discountPercent = it.toDoubleOrNull() ?: 0.0)) },
                             label = { Text("Descuento %") },
                             modifier = Modifier.weight(1f).testTag("discount_input"),
-                            shape = RoundedCornerShape(8.dp)
+                            shape = RoundedCornerShape(8.dp),
+                            singleLine = true
                         )
-
                         OutlinedTextField(
-                            value = if (config.taxPercent == 0.0) "" else config.taxPercent.toString(),
-                            onValueChange = { newVal ->
-                                val parsed = newVal.toDoubleOrNull() ?: 0.0
-                                onUpdateConfig(config.copy(taxPercent = parsed))
-                            },
+                            value = if (budget.taxPercent == 0.0) "" else budget.taxPercent.toString(),
+                            onValueChange = { onUpdateBudget(budget.copy(taxPercent = it.toDoubleOrNull() ?: 0.0)) },
                             label = { Text("Impuesto %") },
                             modifier = Modifier.weight(1f).testTag("tax_input"),
-                            shape = RoundedCornerShape(8.dp)
+                            shape = RoundedCornerShape(8.dp),
+                            singleLine = true
                         )
-
                         OutlinedTextField(
-                            value = if (config.wastePercent == 0.0) "" else config.wastePercent.toString(),
-                            onValueChange = { newVal ->
-                                val parsed = newVal.toDoubleOrNull() ?: 0.0
-                                onUpdateConfig(config.copy(wastePercent = parsed))
-                            },
+                            value = if (budget.wastePercent == 0.0) "" else budget.wastePercent.toString(),
+                            onValueChange = { onUpdateBudget(budget.copy(wastePercent = it.toDoubleOrNull() ?: 0.0)) },
                             label = { Text("Desperdicio %") },
                             modifier = Modifier.weight(1f).testTag("waste_input"),
-                            shape = RoundedCornerShape(8.dp)
+                            shape = RoundedCornerShape(8.dp),
+                            singleLine = true
                         )
                     }
 
                     Spacer(modifier = Modifier.height(12.dp))
 
                     OutlinedTextField(
-                        value = config.observations,
-                        onValueChange = { onUpdateConfig(config.copy(observations = it)) },
-                        label = { Text("Observaciones del Presupuesto") },
+                        value = budget.observations,
+                        onValueChange = { onUpdateBudget(budget.copy(observations = it)) },
+                        label = { Text("Observaciones / Condiciones") },
                         modifier = Modifier.fillMaxWidth().testTag("observations_input"),
                         shape = RoundedCornerShape(8.dp),
                         maxLines = 3
                     )
-
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    // Include Budget in General PDF Toggle
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Incluir presupuesto en la exportación general", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                            Text("Si está activo, el PDF general unificado incluirá estos presupuestos.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        Switch(
-                            checked = config.includeInGeneralExport,
-                            onCheckedChange = { onUpdateConfig(config.copy(includeInGeneralExport = it)) },
-                            modifier = Modifier.testTag("include_general_export_switch")
-                        )
-                    }
                 }
             }
         }
 
         item {
-            // Document Generation Action Card
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(12.dp)
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
-                    Text("Exportación Profesional (Fase 3)", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Text("Exportación Profesional", fontWeight = FontWeight.Bold, fontSize = 14.sp)
                     Spacer(modifier = Modifier.height(4.dp))
-                    Text("Genera y comparte documentación económica lista para presentar al cliente.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Genera un PDF personalizado o exporta la tabla en CSV para Excel.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(modifier = Modifier.height(16.dp))
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Button(
-                            onClick = {
-                                if (project != null) {
-                                    BudgetExporter.exportBudget(context, project, materials, labors, config, "PDF")
-                                }
-                            },
+                            onClick = onOpenPdfExport,
                             modifier = Modifier.weight(1f).testTag("export_pdf_button"),
                             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
                         ) {
@@ -391,16 +435,14 @@ fun SummaryTab(
 
                         Button(
                             onClick = {
-                                if (project != null) {
-                                    BudgetExporter.exportBudget(context, project, materials, labors, config, "CSV")
-                                }
+                                BudgetExporter.exportBudget(context, budget, materials, labors, "CSV")
                             },
                             modifier = Modifier.weight(1f).testTag("export_csv_button"),
                             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary)
                         ) {
                             Icon(Icons.Default.Download, contentDescription = null, size = 18)
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Exportar Excel (CSV)", fontSize = 13.sp)
+                            Text("Exportar CSV", fontSize = 13.sp)
                         }
                     }
                 }
@@ -423,7 +465,7 @@ data class LaborCategoryGroup(
 
 @Composable
 fun MaterialsTab(
-    projectId: Long,
+    budgetId: Long,
     materials: List<ProjectMaterial>,
     globalCatalog: List<MaterialCatalogItem>,
     onAdd: (ProjectMaterial) -> Unit,
@@ -496,7 +538,7 @@ fun MaterialsTab(
                                             editingMaterial = matchingProjMaterial
                                         } else {
                                             editingMaterial = ProjectMaterial(
-                                                projectId = projectId,
+                                                budgetId = budgetId,
                                                 code = catItem.code,
                                                 description = catItem.name,
                                                 category = catItem.category,
@@ -579,7 +621,7 @@ fun MaterialsTab(
                                                 onClick = {
                                                     onAdd(
                                                         ProjectMaterial(
-                                                            projectId = projectId,
+                                                            budgetId = budgetId,
                                                             code = catItem.code,
                                                             description = catItem.name,
                                                             category = catItem.category,
@@ -695,7 +737,7 @@ fun MaterialsTab(
 
 @Composable
 fun LaborTab(
-    projectId: Long,
+    budgetId: Long,
     labors: List<ProjectLabor>,
     globalRates: List<LaborRateItem>,
     onAdd: (ProjectLabor) -> Unit,
@@ -784,7 +826,7 @@ fun LaborTab(
                                             editingLabor = matchingProjLabor
                                         } else {
                                             editingLabor = ProjectLabor(
-                                                projectId = projectId,
+                                                budgetId = budgetId,
                                                 code = rateItem.code,
                                                 description = rateItem.description,
                                                 category = rateItem.category,
@@ -867,7 +909,7 @@ fun LaborTab(
                                                 onClick = {
                                                     onAdd(
                                                         ProjectLabor(
-                                                            projectId = projectId,
+                                                            budgetId = budgetId,
                                                             code = rateItem.code,
                                                             description = rateItem.description,
                                                             category = rateItem.category,
@@ -1035,7 +1077,7 @@ fun CatalogTab(
                     },
                     modifier = Modifier.testTag("audit_catalog_trigger")
                 ) {
-                    Icon(Icons.Default.FactCheck, contentDescription = "Auditar Catálogo")
+                    Icon(Icons.Default.Verified, contentDescription = "Auditar Catálogo")
                 }
 
                 // Import/Export buttons
@@ -1259,7 +1301,7 @@ fun AddMaterialDialog(
                         val price = customPriceText.toDoubleOrNull() ?: item.price
                         onConfirm(
                             ProjectMaterial(
-                                projectId = 0, // set by VM
+                                budgetId = 0, // set by VM
                                 code = item.code,
                                 description = item.name,
                                 category = item.category,
@@ -1404,7 +1446,7 @@ fun AddLaborDialog(
                         val rate = customRateText.toDoubleOrNull() ?: item.rate
                         onConfirm(
                             ProjectLabor(
-                                projectId = 0,
+                                budgetId = 0,
                                 code = item.code,
                                 description = item.description,
                                 category = item.category,

@@ -5,10 +5,18 @@ import androidx.room.PrimaryKey
 
 @Entity(tableName = "load_schedules")
 data class LoadSchedule(
-    @PrimaryKey val projectId: Long,
-    val reservePercent: Float = 30f, // Initial configurable 30% or 50%
-    val demandFactor: Float = 0.70f, // Editable, defaults to 0.70 (FD)
-    val isEmbedded: Boolean = true, // true = Empotrada, false = Superficial
-    val cabinetSize: Int = 12, // Spaces in the panel (e.g. 12, 16, 24, 30, 42)
-    val mainBreakerBrand: String = "Square D" // Chosen brand for panel elements
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val projectId: Long? = null, // Optional link to ElectricalProject.id (null = standalone)
+    val name: String = "",
+    val client: String = "",
+    val address: String = "",
+    val date: String = "",
+    val systemType: String = "MONOFASICO_120_240", // "MONOFASICO_120_240" or "TRIFASICO"
+    val reservePercent: Float = 30f,
+    val demandFactor: Float = 0.70f,
+    val isEmbedded: Boolean = true,
+    val cabinetSize: Int = 12,
+    val mainBreakerBrand: String = "Square D",
+    val pdfStyleJson: String = "",
+    val updatedAt: Long = System.currentTimeMillis()
 )

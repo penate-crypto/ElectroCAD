@@ -32,6 +32,8 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import com.example.data.LoadCircuit
 import com.example.data.LoadSchedule
+import com.example.ui.theme.ElectroTheme
+import com.example.ui.theme.JetBrainsMonoFontFamily
 import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -41,8 +43,9 @@ fun LoadScheduleScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
-    val project by viewModel.currentProject.collectAsState()
     val schedule by viewModel.currentSchedule.collectAsState()
+    val linkedProject by viewModel.linkedProject.collectAsState()
+    val settings by viewModel.settings.collectAsState()
     val circuits by viewModel.circuits.collectAsState()
 
     // Real-time calculation values
@@ -61,6 +64,8 @@ fun LoadScheduleScreen(
 
     var showAddDialog by remember { mutableStateOf(false) }
     var editingCircuit by remember { mutableStateOf<LoadCircuit?>(null) }
+    var showMetadataDialog by remember { mutableStateOf(false) }
+    var showPdfCustomizer by remember { mutableStateOf(false) }
     var activeTab by remember { mutableStateOf(0) } // 0 = Cuadro, 1 = Análisis
 
     Scaffold(
@@ -69,43 +74,62 @@ fun LoadScheduleScreen(
                 title = {
                     Column {
                         Text(
-                            "Cuadro de Carga",
+                            schedule?.name ?: "Cuadro de Carga",
                             fontWeight = FontWeight.Bold,
-                            fontSize = 18.sp
+                            fontSize = 18.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
-                        project?.let {
-                            Text(
-                                "Proyecto: ${it.name} - Cliente: ${it.client} - Diseñador: ${it.designer}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                        val subtitle = buildString {
+                            if (!schedule?.client.isNullOrBlank()) append("Cliente: ${schedule?.client}")
+                            if (linkedProject != null) {
+                                if (isNotEmpty()) append(" · ")
+                                append("Proyecto: ${linkedProject?.name}")
+                            }
+                            if (isEmpty()) {
+                                append(if (schedule?.systemType == "TRIFASICO") "Sistema Trifásico" else "Sistema Monofásico 120/240V")
+                            }
                         }
+                        Text(
+                            subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = onBack, modifier = Modifier.testTag("load_schedule_back_btn")) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Regresar")
                     }
                 },
                 actions = {
-                    IconButton(
-                        onClick = {
-                            val currentProject = project
-                            if (currentProject != null) {
-                                val file = com.example.ui.cad.CadExporter.generateUnifiedPdf(context, currentProject)
-                                if (file != null) {
-                                    com.example.ui.cad.CadExporter.shareFile(context, file, "PDF")
-                                } else {
-                                    Toast.makeText(context, "Error al generar el PDF", Toast.LENGTH_SHORT).show()
+                    IconButton(onClick = { showMetadataDialog = true }) {
+                        Icon(Icons.Default.EditNote, contentDescription = "Editar datos del cuadro")
+                    }
+                    if (linkedProject?.planId != null) {
+                        IconButton(
+                            onClick = {
+                                viewModel.syncLoadsFromLinkedPlan { synced ->
+                                    val msg = if (synced > 0) {
+                                        "Importados $synced circuito(s) desde el plano eléctrico"
+                                    } else {
+                                        "Agrega símbolos eléctricos en el plano del proyecto primero"
+                                    }
+                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                                 }
-                            } else {
-                                Toast.makeText(context, "No hay proyecto seleccionado", Toast.LENGTH_SHORT).show()
-                            }
+                            },
+                            modifier = Modifier.testTag("sync_cad_loads_btn")
+                        ) {
+                            Icon(Icons.Default.Sync, contentDescription = "Importar desde plano")
                         }
+                    }
+                    IconButton(
+                        onClick = { showPdfCustomizer = true },
+                        modifier = Modifier.testTag("export_load_schedule_pdf_btn")
                     ) {
-                        Icon(Icons.Default.Share, contentDescription = "Compartir PDF")
+                        Icon(Icons.Default.PictureAsPdf, contentDescription = "Exportar PDF")
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -357,6 +381,83 @@ fun LoadScheduleScreen(
                 defaultCircuitNumber = editingCircuit?.circuitNumber ?: ""
             )
         }
+
+        if (showMetadataDialog && schedule != null) {
+            val s = schedule!!
+            var name by remember(s) { mutableStateOf(s.name) }
+            var client by remember(s) { mutableStateOf(s.client) }
+            var address by remember(s) { mutableStateOf(s.address) }
+            var systemType by remember(s) { mutableStateOf(s.systemType) }
+            var brand by remember(s) { mutableStateOf(s.mainBreakerBrand) }
+
+            AlertDialog(
+                onDismissRequest = { showMetadataDialog = false },
+                title = { Text("Datos del cuadro de carga", fontWeight = FontWeight.Bold) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Nombre") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(value = client, onValueChange = { client = it }, label = { Text("Cliente") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(value = address, onValueChange = { address = it }, label = { Text("Dirección") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(value = brand, onValueChange = { brand = it }, label = { Text("Marca tablero") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = systemType == "MONOFASICO_120_240",
+                                onClick = { systemType = "MONOFASICO_120_240" },
+                                label = { Text("Monofásico") },
+                                modifier = Modifier.weight(1f)
+                            )
+                            FilterChip(
+                                selected = systemType == "TRIFASICO",
+                                onClick = { systemType = "TRIFASICO" },
+                                label = { Text("Trifásico") },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(onClick = {
+                        viewModel.updateMetadata(name, client, address, systemType, brand)
+                        showMetadataDialog = false
+                    }) { Text("Guardar") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showMetadataDialog = false }) { Text("Cancelar") }
+                }
+            )
+        }
+
+        if (showPdfCustomizer && schedule != null) {
+            val s = schedule!!
+            val initialStyle = remember(s.pdfStyleJson, settings.defaultPdfStyle, settings.creatorProfile) {
+                com.example.ui.pdf.PdfStyle
+                    .fromJson(s.pdfStyleJson, settings.defaultPdfStyle)
+                    .withCreatorFallback(settings.creatorProfile)
+            }
+            com.example.ui.pdf.PdfCustomizationDialog(
+                initialStyle = initialStyle,
+                documentTitle = s.name,
+                documentSubtitle = "Cuadro de carga · ${circuits.size} circuitos · ${s.cabinetSize} espacios",
+                documentTypeLabel = "CUADRO DE CARGA",
+                confirmLabel = "Generar y compartir PDF",
+                onDismiss = { showPdfCustomizer = false },
+                onConfirm = { style, saveAsDefault ->
+                    viewModel.savePdfStyle(style, saveAsDefault)
+                    val file = com.example.ui.pdf.UnifiedPdfRenderer.generateLoadSchedulePdf(
+                        context = context,
+                        schedule = s,
+                        circuits = circuits,
+                        style = style
+                    )
+                    if (file != null) {
+                        com.example.ui.cad.CadExporter.shareFile(context, file, "PDF")
+                    } else {
+                        Toast.makeText(context, "Error al generar PDF", Toast.LENGTH_SHORT).show()
+                    }
+                    showPdfCustomizer = false
+                }
+            )
+        }
     }
 }
 
@@ -466,7 +567,7 @@ fun CircuitScheduleTab(
                         CalculationRow("Demanda Total Calculada:", String.format("%.1f VA", totalDemandVA), isHighlight = true)
                         CalculationRow("Corriente Total Estimada (240V):", String.format("%.1f A", totalDemandCurrent))
 
-                        Divider(modifier = Modifier.padding(vertical = 8.dp))
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
 
                         CalculationRow("Carga Fase A:", String.format("%.1f VA (%.1f A)", phaseAVA, phaseAAmps))
                         CalculationRow("Carga Fase B:", String.format("%.1f VA (%.1f A)", phaseBVA, phaseBAmps))
@@ -485,8 +586,9 @@ fun CircuitScheduleTab(
                             val isUnbalanced = desbalancePercent > 10f
                             Text(
                                 String.format("%.1f %%", desbalancePercent),
+                                fontFamily = JetBrainsMonoFontFamily,
                                 fontWeight = FontWeight.Bold,
-                                color = if (isUnbalanced) MaterialTheme.colorScheme.error else Color(0xFF2E7D32),
+                                color = if (isUnbalanced) MaterialTheme.colorScheme.error else ElectroTheme.colors.success,
                                 style = MaterialTheme.typography.bodyMedium
                             )
                         }
@@ -513,6 +615,7 @@ fun CalculationRow(label: String, value: String, isHighlight: Boolean = false) {
         Text(
             value,
             style = if (isHighlight) MaterialTheme.typography.bodyLarge else MaterialTheme.typography.bodyMedium,
+            fontFamily = JetBrainsMonoFontFamily,
             fontWeight = FontWeight.Bold,
             color = if (isHighlight) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
         )
@@ -614,8 +717,8 @@ fun RowSpec(label: String, value: String) {
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(label, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
-        Text(value, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        Text(label, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(value, fontSize = 11.sp, fontFamily = JetBrainsMonoFontFamily, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
     }
 }
 
@@ -642,26 +745,30 @@ fun PanelBoardVisualizationTab(
 
         item {
             // Panel Board Frame
+            val style = ElectroTheme.style
             Box(
                 modifier = Modifier
                     .widthIn(max = 360.dp)
                     .fillMaxWidth()
-                    .border(3.dp, Color(0xFF455A64), RoundedCornerShape(8.dp))
-                    .background(Color(0xFF37474F))
+                    .clip(RoundedCornerShape(style.cardRadius))
+                    .border(2.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(style.cardRadius))
+                    .background(MaterialTheme.colorScheme.surface)
                     .padding(12.dp)
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    // Panel Header Metallic plate
+                    // Panel Header Plate
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(Color(0xFF263238), RoundedCornerShape(4.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(style.iconBoxRadius))
+                            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(style.iconBoxRadius))
                             .padding(8.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
                             "CENTRO DE DISTRIBUCIÓN - 120/240V",
-                            color = Color(0xFFECEFF1),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontFamily = JetBrainsMonoFontFamily,
                             fontWeight = FontWeight.Bold,
                             fontSize = 11.sp
                         )
@@ -675,13 +782,7 @@ fun PanelBoardVisualizationTab(
                         val leftSlotNumber = rowIdx * 2 + 1
                         val rightSlotNumber = rowIdx * 2 + 2
 
-                        // Find circuit in these slots
                         val leftCircuit = circuits.find { c ->
-                            // Simple mapping: fits if circuit matches or spans slots.
-                            // In real panel, multi-pole breaker occupies consecutive vertical slots on the same side.
-                            // For simplicity, we can map circuits to slots.
-                            // Let's find circuit by custom logic or assign slots by index.
-                            // Let's assume circuits are distributed sequentially into available slots!
                             val slotStart = c.circuitNumber.toIntOrNull() ?: 0
                             leftSlotNumber == slotStart || (c.poles == 2 && leftSlotNumber == slotStart + 2)
                         }
@@ -706,12 +807,13 @@ fun PanelBoardVisualizationTab(
                                 modifier = Modifier.weight(1f)
                             )
 
-                            // Main vertical neutral/ground bar separator in the middle
+                            // Main vertical busbar separator in the middle
                             Box(
                                 modifier = Modifier
-                                    .width(8.dp)
+                                    .width(6.dp)
                                     .height(48.dp)
-                                    .background(Color(0xFF78909C))
+                                    .clip(RoundedCornerShape(3.dp))
+                                    .background(MaterialTheme.colorScheme.outline)
                             )
 
                             // Right Breaker Slot
@@ -729,7 +831,8 @@ fun PanelBoardVisualizationTab(
                     // Bottom main rating
                     Text(
                         "CAPACIDAD MÁXIMA: $cabinetSize ESPACIOS",
-                        color = Color(0xFFB0BEC5),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontFamily = JetBrainsMonoFontFamily,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -747,17 +850,22 @@ fun BreakerSlotWidget(
     modifier: Modifier = Modifier
 ) {
     val isPhaseA = (slotNumber == 1 || slotNumber == 2 || slotNumber == 5 || slotNumber == 6 || slotNumber == 9 || slotNumber == 10 || slotNumber == 13 || slotNumber == 14 || slotNumber == 17 || slotNumber == 18 || slotNumber == 21 || slotNumber == 22 || slotNumber == 25 || slotNumber == 26 || slotNumber == 29 || slotNumber == 30 || slotNumber == 33 || slotNumber == 34 || slotNumber == 37 || slotNumber == 38 || slotNumber == 41 || slotNumber == 42)
-    val phaseColor = if (isPhaseA) Color(0xFFD32F2F) else Color(0xFF1976D2) // Red for Phase A, Blue for B
+    val planColors = ElectroTheme.colors.plan
+    val phaseColor = if (isPhaseA) planColors.panel else planColors.conduit
+    val slotRadius = ElectroTheme.style.iconBoxRadius
 
     Box(
         modifier = modifier
             .height(48.dp)
-            .clip(RoundedCornerShape(4.dp))
-            .background(if (circuit != null) Color(0xFF212121) else Color(0xFF455A64))
+            .clip(RoundedCornerShape(slotRadius))
+            .background(
+                if (circuit != null) MaterialTheme.colorScheme.primaryContainer
+                else MaterialTheme.colorScheme.surfaceVariant
+            )
             .border(
-                1.dp,
-                if (circuit != null) phaseColor else Color(0xFF37474F),
-                RoundedCornerShape(4.dp)
+                width = if (circuit != null) 1.5.dp else 1.dp,
+                color = if (circuit != null) phaseColor else MaterialTheme.colorScheme.outline,
+                shape = RoundedCornerShape(slotRadius)
             )
             .padding(horizontal = 8.dp, vertical = 4.dp),
         contentAlignment = Alignment.Center
@@ -768,10 +876,10 @@ fun BreakerSlotWidget(
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (isLeft) {
-                // Left slot: Number on the edge, text on inner
                 Text(
                     slotNumber.toString(),
-                    color = Color(0xFFB0BEC5),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontFamily = JetBrainsMonoFontFamily,
                     fontWeight = FontWeight.Bold,
                     fontSize = 11.sp,
                     modifier = Modifier.padding(end = 6.dp)
@@ -780,46 +888,60 @@ fun BreakerSlotWidget(
                     if (circuit != null) {
                         Text(
                             "C-${circuit.circuitNumber}",
-                            color = Color.White,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontFamily = JetBrainsMonoFontFamily,
                             fontWeight = FontWeight.Bold,
                             fontSize = 11.sp
                         )
                         Text(
                             circuit.description.ifEmpty { "Activo" },
-                            color = Color(0xFFB0BEC5),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             fontSize = 9.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     } else {
-                        Text("VACÍO", color = Color(0xFF90A4AE).copy(alpha = 0.5f), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            "VACÍO",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 }
             } else {
-                // Right slot: text on inner, Number on the edge
                 Column(horizontalAlignment = Alignment.End, modifier = Modifier.weight(1f)) {
                     if (circuit != null) {
                         Text(
                             "C-${circuit.circuitNumber}",
-                            color = Color.White,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontFamily = JetBrainsMonoFontFamily,
                             fontWeight = FontWeight.Bold,
                             fontSize = 11.sp
                         )
                         Text(
                             circuit.description.ifEmpty { "Activo" },
-                            color = Color(0xFFB0BEC5),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             fontSize = 9.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             textAlign = TextAlign.End
                         )
                     } else {
-                        Text("VACÍO", color = Color(0xFF90A4AE).copy(alpha = 0.5f), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            "VACÍO",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 }
                 Text(
                     slotNumber.toString(),
-                    color = Color(0xFFB0BEC5),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontFamily = JetBrainsMonoFontFamily,
                     fontWeight = FontWeight.Bold,
                     fontSize = 11.sp,
                     modifier = Modifier.padding(start = 6.dp)
@@ -921,11 +1043,14 @@ fun AnalysisAndRecommendationsTab(
         // Compliance Status Block
         item {
             AnimatedVisibility(visible = showCompliance) {
+                val okColor = ElectroTheme.colors.success
+                val statusAccent = if (warnings.isEmpty()) okColor else MaterialTheme.colorScheme.error
                 Card(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(ElectroTheme.style.cardRadius),
+                    border = BorderStroke(1.dp, statusAccent.copy(alpha = 0.45f)),
                     colors = CardDefaults.cardColors(
-                        containerColor = if (warnings.isEmpty()) Color(0xFFE8F5E9) else Color(0xFFFFEBEE)
+                        containerColor = if (warnings.isEmpty()) okColor.copy(alpha = 0.10f) else MaterialTheme.colorScheme.errorContainer
                     )
                 ) {
                 Column(modifier = Modifier.padding(16.dp)) {
@@ -933,14 +1058,14 @@ fun AnalysisAndRecommendationsTab(
                         Icon(
                             imageVector = if (warnings.isEmpty()) Icons.Default.CheckCircle else Icons.Default.Warning,
                             contentDescription = null,
-                            tint = if (warnings.isEmpty()) Color(0xFF2E7D32) else Color(0xFFC62828),
+                            tint = statusAccent,
                             modifier = Modifier.size(28.dp)
                         )
                         Spacer(modifier = Modifier.width(12.dp))
                         Text(
                             text = if (warnings.isEmpty()) "Tablero Eléctrico Conforme (Norma NEC)" else "Se Detectaron Conflictos Técnicos",
                             fontWeight = FontWeight.Bold,
-                            color = if (warnings.isEmpty()) Color(0xFF2E7D32) else Color(0xFFC62828),
+                            color = statusAccent,
                             style = MaterialTheme.typography.titleSmall
                         )
                     }
@@ -951,7 +1076,7 @@ fun AnalysisAndRecommendationsTab(
                         Text(
                             "Todos los parámetros eléctricos se encuentran dentro de los límites y holguras establecidos por el Código Eléctrico Nacional. El sistema está perfectamente balanceado.",
                             fontSize = 13.sp,
-                            color = Color(0xFF1B5E20)
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                     } else {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -960,11 +1085,11 @@ fun AnalysisAndRecommendationsTab(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    Text("•", color = Color(0xFFC62828), fontWeight = FontWeight.Bold)
+                                    Text("•", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
                                     Text(
                                         warning,
                                         fontSize = 12.sp,
-                                        color = Color(0xFFB71C1C),
+                                        color = MaterialTheme.colorScheme.onErrorContainer,
                                         lineHeight = 16.sp
                                     )
                                 }

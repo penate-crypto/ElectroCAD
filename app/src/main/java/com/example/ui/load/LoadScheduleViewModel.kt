@@ -1,39 +1,37 @@
+@file:OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+
 package com.example.ui.load
 
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.*
+import com.example.ui.pdf.PdfStyle
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
 class LoadScheduleViewModel(application: Application) : AndroidViewModel(application) {
-    private val repository: CadRepository
+    private val database = AppDatabase.getDatabase(application)
+    private val repository = CadRepository(database)
+    private val settingsRepository = AppSettingsRepository.getInstance(application)
 
-    init {
-        val database = AppDatabase.getDatabase(application)
-        repository = CadRepository(database)
-    }
+    private val _scheduleId = MutableStateFlow<Long?>(null)
+    val scheduleId: StateFlow<Long?> = _scheduleId.asStateFlow()
 
-    private val _projectId = MutableStateFlow<Long?>(null)
-    val projectId: StateFlow<Long?> = _projectId.asStateFlow()
+    val settings: StateFlow<AppSettings> = settingsRepository.settingsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppSettings())
 
-    val currentProject: StateFlow<Project?> = _projectId
+    val currentSchedule: StateFlow<LoadSchedule?> = _scheduleId
         .flatMapLatest { id ->
-            if (id != null) repository.getProjectById(id) else flowOf(null)
+            if (id != null) repository.getScheduleById(id) else flowOf(null)
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
-    val currentSchedule: StateFlow<LoadSchedule?> = _projectId
-        .flatMapLatest { id ->
-            if (id != null) {
-                repository.getScheduleForProject(id).map { schedule ->
-                    schedule ?: LoadSchedule(projectId = id)
-                }
-            } else {
-                flowOf(null)
-            }
+    val linkedProject: StateFlow<ElectricalProject?> = currentSchedule
+        .flatMapLatest { sched ->
+            val epId = sched?.projectId
+            if (epId != null) repository.getElectricalProjectById(epId) else flowOf(null)
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
@@ -45,59 +43,46 @@ class LoadScheduleViewModel(application: Application) : AndroidViewModel(applica
             currentSpace += spaces
 
             if (circuit.isManualAmps) {
-                // Keep manual values, do not recalculate!
                 circuit
             } else {
                 val installedLoad = circuit.installedLoad
                 val newAmpsA: Float
                 val newAmpsB: Float
 
-                if (circuit.voltage == 240) {
-                    val calculatedAmps = if (installedLoad > 0) installedLoad / 240f else 0f
+                if (circuit.voltage >= 220) {
+                    val calculatedAmps = if (installedLoad > 0) installedLoad / circuit.voltage.toFloat() else 0f
                     newAmpsA = Math.round(calculatedAmps * 100f) / 100f
                     newAmpsB = Math.round(calculatedAmps * 100f) / 100f
                 } else {
                     val currentPerSpace = if (spaces > 0) installedLoad / (120f * spaces) else 0f
-
                     var tempAmpsA = 0f
                     var tempAmpsB = 0f
-
                     for (i in 0 until spaces) {
                         val spaceNum = startSpace + i
                         val phase = if (((spaceNum - 1) % 4) == 0 || ((spaceNum - 1) % 4) == 1) "A" else "B"
-                        if (phase == "A") {
-                            tempAmpsA += currentPerSpace
-                        } else {
-                            tempAmpsB += currentPerSpace
-                        }
+                        if (phase == "A") tempAmpsA += currentPerSpace else tempAmpsB += currentPerSpace
                     }
-
                     newAmpsA = Math.round(tempAmpsA * 100f) / 100f
                     newAmpsB = Math.round(tempAmpsB * 100f) / 100f
                 }
 
-                circuit.copy(
-                    ampsPhaseA = newAmpsA,
-                    ampsPhaseB = newAmpsB
-                )
+                circuit.copy(ampsPhaseA = newAmpsA, ampsPhaseB = newAmpsB)
             }
         }
     }
 
-    val circuits: StateFlow<List<LoadCircuit>> = _projectId
+    val circuits: StateFlow<List<LoadCircuit>> = _scheduleId
         .flatMapLatest { id ->
             if (id != null) {
-                repository.getCircuitsForProject(id).map { list ->
+                repository.getCircuitsForSchedule(id).map { list ->
                     val recalculated = recalculatePhases(list)
                     val changed = list.zip(recalculated).filter { (orig, recalc) ->
-                        Math.abs(orig.ampsPhaseA - recalc.ampsPhaseA) > 0.01f ||
-                        Math.abs(orig.ampsPhaseB - recalc.ampsPhaseB) > 0.01f
+                        abs(orig.ampsPhaseA - recalc.ampsPhaseA) > 0.01f ||
+                            abs(orig.ampsPhaseB - recalc.ampsPhaseB) > 0.01f
                     }
                     if (changed.isNotEmpty()) {
                         viewModelScope.launch {
-                            changed.forEach { (_, recalc) ->
-                                repository.updateCircuit(recalc)
-                            }
+                            changed.forEach { (_, recalc) -> repository.updateCircuit(recalc) }
                         }
                     }
                     recalculated
@@ -108,14 +93,13 @@ class LoadScheduleViewModel(application: Application) : AndroidViewModel(applica
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    // Calculations State
+    // Calculations
     val totalInstalledLoad: StateFlow<Float> = circuits
         .map { list -> list.sumOf { it.installedLoad.toDouble() }.toFloat() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0f)
 
     val reserveVA: StateFlow<Float> = combine(totalInstalledLoad, currentSchedule) { total, schedule ->
-        val percent = schedule?.reservePercent ?: 30f
-        total * (percent / 100f)
+        total * ((schedule?.reservePercent ?: 30f) / 100f)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0f)
 
     val totalLoadWithReserve: StateFlow<Float> = combine(totalInstalledLoad, reserveVA) { total, reserve ->
@@ -130,7 +114,6 @@ class LoadScheduleViewModel(application: Application) : AndroidViewModel(applica
         total * fd
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0f)
 
-    // Current calculations per phase
     val phaseAAmps: StateFlow<Float> = circuits
         .map { list -> list.sumOf { it.ampsPhaseA.toDouble() }.toFloat() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0f)
@@ -149,72 +132,51 @@ class LoadScheduleViewModel(application: Application) : AndroidViewModel(applica
 
     val desbalancePercent: StateFlow<Float> = combine(phaseAVA, phaseBVA) { vaA, vaB ->
         val maxVal = maxOf(vaA, vaB)
-        if (maxVal > 0f) {
-            (abs(vaA - vaB) / maxVal) * 100f
-        } else {
-            0f
-        }
+        if (maxVal > 0f) (abs(vaA - vaB) / maxVal) * 100f else 0f
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0f)
 
-    // Total current (A) based on total demand / 240V for 120/240V split-phase
-    val totalDemandCurrent: StateFlow<Float> = totalDemandVA
-        .map { it / 240f }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0f)
+    val totalDemandCurrent: StateFlow<Float> = combine(totalDemandVA, currentSchedule) { va, sched ->
+        if (sched?.systemType == "TRIFASICO") va / (1.73205f * 208f) else va / 240f
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0f)
 
-    // Recommended panel and service matrix
     val recommendations: StateFlow<PanelRecommendations> = combine(totalDemandCurrent, circuits) { current, circuitList ->
         computeRecommendations(current, circuitList.sumOf { it.spacesOccupied })
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), PanelRecommendations())
 
-    fun loadProject(id: Long) {
-        _projectId.value = id
+    fun loadSchedule(scheduleId: Long) {
+        _scheduleId.value = scheduleId
+    }
+
+    private fun modifySchedule(transform: (LoadSchedule) -> LoadSchedule) {
+        val current = currentSchedule.value ?: return
         viewModelScope.launch {
-            // Pre-seed load schedule if not exists
-            repository.getScheduleForProject(id).firstOrNull()?.let {
-                // Already seeded
-            } ?: run {
-                repository.insertSchedule(LoadSchedule(projectId = id))
-            }
+            repository.updateSchedule(transform(current).copy(updatedAt = System.currentTimeMillis()))
         }
     }
 
-    fun updateReservePercent(percent: Float) {
-        val projId = _projectId.value ?: return
-        viewModelScope.launch {
-            val sched = repository.getScheduleForProject(projId).firstOrNull() ?: LoadSchedule(projectId = projId)
-            repository.insertSchedule(sched.copy(reservePercent = percent))
+    fun updateMetadata(name: String, client: String, address: String, systemType: String, brand: String) {
+        modifySchedule {
+            it.copy(
+                name = name.ifBlank { it.name },
+                client = client,
+                address = address,
+                systemType = systemType,
+                mainBreakerBrand = brand.ifBlank { it.mainBreakerBrand }
+            )
         }
     }
 
-    fun updateDemandFactor(factor: Float) {
-        val projId = _projectId.value ?: return
-        viewModelScope.launch {
-            val sched = repository.getScheduleForProject(projId).firstOrNull() ?: LoadSchedule(projectId = projId)
-            repository.insertSchedule(sched.copy(demandFactor = factor))
-        }
-    }
+    fun updateReservePercent(percent: Float) = modifySchedule { it.copy(reservePercent = percent) }
+    fun updateDemandFactor(factor: Float) = modifySchedule { it.copy(demandFactor = factor) }
+    fun updateIsEmbedded(isEmbedded: Boolean) = modifySchedule { it.copy(isEmbedded = isEmbedded) }
+    fun updateCabinetSize(size: Int) = modifySchedule { it.copy(cabinetSize = size) }
+    fun updateMainBreakerBrand(brand: String) = modifySchedule { it.copy(mainBreakerBrand = brand) }
+    fun updateSystemType(systemType: String) = modifySchedule { it.copy(systemType = systemType) }
 
-    fun updateIsEmbedded(isEmbedded: Boolean) {
-        val projId = _projectId.value ?: return
-        viewModelScope.launch {
-            val sched = repository.getScheduleForProject(projId).firstOrNull() ?: LoadSchedule(projectId = projId)
-            repository.insertSchedule(sched.copy(isEmbedded = isEmbedded))
-        }
-    }
-
-    fun updateCabinetSize(size: Int) {
-        val projId = _projectId.value ?: return
-        viewModelScope.launch {
-            val sched = repository.getScheduleForProject(projId).firstOrNull() ?: LoadSchedule(projectId = projId)
-            repository.insertSchedule(sched.copy(cabinetSize = size))
-        }
-    }
-
-    fun updateMainBreakerBrand(brand: String) {
-        val projId = _projectId.value ?: return
-        viewModelScope.launch {
-            val sched = repository.getScheduleForProject(projId).firstOrNull() ?: LoadSchedule(projectId = projId)
-            repository.insertSchedule(sched.copy(mainBreakerBrand = brand))
+    fun savePdfStyle(style: PdfStyle, saveAsDefault: Boolean) {
+        modifySchedule { it.copy(pdfStyleJson = style.toJson()) }
+        if (saveAsDefault) {
+            viewModelScope.launch { settingsRepository.updateDefaultPdfStyle(style) }
         }
     }
 
@@ -234,41 +196,40 @@ class LoadScheduleViewModel(application: Application) : AndroidViewModel(applica
         breakerBrand: String,
         isManualAmps: Boolean = false
     ) {
-        val projId = _projectId.value ?: return
+        val sched = currentSchedule.value ?: return
         viewModelScope.launch {
             val maxIndex = circuits.value.maxOfOrNull { it.orderIndex } ?: 0
-            val circuit = LoadCircuit(
-                projectId = projId,
-                circuitNumber = circuitNumber,
-                spacesOccupied = spacesOccupied,
-                poles = poles,
-                voltage = voltage,
-                numWires = numWires,
-                installedLoad = installedLoad,
-                ampsPhaseA = ampsPhaseA,
-                ampsPhaseB = ampsPhaseB,
-                breakerSize = breakerSize,
-                conductorSize = conductorSize,
-                conductorColor = conductorColor,
-                description = description,
-                breakerBrand = breakerBrand,
-                orderIndex = maxIndex + 1,
-                isManualAmps = isManualAmps
+            repository.insertCircuit(
+                LoadCircuit(
+                    scheduleId = sched.id,
+                    projectId = sched.projectId,
+                    circuitNumber = circuitNumber,
+                    spacesOccupied = spacesOccupied,
+                    poles = poles,
+                    voltage = voltage,
+                    numWires = numWires,
+                    installedLoad = installedLoad,
+                    ampsPhaseA = ampsPhaseA,
+                    ampsPhaseB = ampsPhaseB,
+                    breakerSize = breakerSize,
+                    conductorSize = conductorSize,
+                    conductorColor = conductorColor,
+                    description = description,
+                    breakerBrand = breakerBrand,
+                    orderIndex = maxIndex + 1,
+                    isManualAmps = isManualAmps
+                )
             )
-            repository.insertCircuit(circuit)
+            repository.updateSchedule(sched.copy(updatedAt = System.currentTimeMillis()))
         }
     }
 
     fun updateCircuit(circuit: LoadCircuit) {
-        viewModelScope.launch {
-            repository.updateCircuit(circuit)
-        }
+        viewModelScope.launch { repository.updateCircuit(circuit) }
     }
 
     fun deleteCircuit(circuit: LoadCircuit) {
-        viewModelScope.launch {
-            repository.deleteCircuit(circuit)
-        }
+        viewModelScope.launch { repository.deleteCircuit(circuit) }
     }
 
     fun moveCircuitUp(circuit: LoadCircuit) {
@@ -292,6 +253,26 @@ class LoadScheduleViewModel(application: Application) : AndroidViewModel(applica
                 repository.updateCircuit(circuit.copy(orderIndex = next.orderIndex))
                 repository.updateCircuit(next.copy(orderIndex = circuit.orderIndex))
             }
+        }
+    }
+
+    /**
+     * Imports symbols from the linked CAD plan (when this load schedule belongs to an ElectricalProject).
+     */
+    fun syncLoadsFromLinkedPlan(onComplete: (Int) -> Unit = {}) {
+        val sched = currentSchedule.value ?: return
+        val planId = linkedProject.value?.planId ?: run {
+            onComplete(0)
+            return
+        }
+        viewModelScope.launch {
+            val synced = ProjectPipelineImporter.importPlanToLoadSchedule(
+                repository = repository,
+                planId = planId,
+                scheduleId = sched.id,
+                electricalProjectId = sched.projectId
+            )
+            onComplete(synced)
         }
     }
 
