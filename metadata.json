@@ -1,0 +1,6 @@
+{
+  "name": "ElectroCAD",
+  "description": "Editor profesional de planos eléctricos residenciales interactivo tipo CAD.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
